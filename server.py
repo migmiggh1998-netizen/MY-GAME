@@ -385,8 +385,9 @@ def handle_message(client, text):
         a = msg.get("a", 0)
         if isinstance(a, bool) or not isinstance(a, (int, float)) or not math.isfinite(a):
             a = 0
-        client.state = {"p": pos, "r": rot, "a": a}
-        broadcast({"t": "state", "id": client.id, "p": pos, "r": rot, "a": a}, client.map, client.id)
+        item = clean_key(msg.get("i"), "")[:40]  # id of the item in the player's hand ("" = nothing)
+        client.state = {"p": pos, "r": rot, "a": a, "i": item}
+        broadcast({"t": "state", "id": client.id, "p": pos, "r": rot, "a": a, "i": item}, client.map, client.id)
 
 
 async def pinger(client):
@@ -498,4 +499,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-      
+  
