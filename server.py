@@ -6,7 +6,7 @@ in a GitHub file, so they survive restarts. Environment variables for that:
   GITHUB_TOKEN  fine-grained token with "Contents: Read and write" on one repository
   GITHUB_REPO   owner/repository
   GITHUB_BRANCH (optional, default main)
-Clients connect with wss://my-game-d6ay.onrender.com
+Clients connect with wss://... (game) and POST /register, POST /whoami over https (name check)
 Open the same address in a browser (https) to see the player count.
 """
 import asyncio
@@ -293,6 +293,30 @@ def store_save(client, data):
         del saves[next(iter(saves))]  # forget the oldest one
 
 
+def api_whoami(msg):
+    """does this phone already have a name? (used by WebSocket and HTTP)"""
+    device = clean_key(msg.get("device"), "")
+    migrate_device(device, clean_key(msg.get("legacy"), ""))
+    if github_enabled() and not names_loaded:
+        return {"t": "whoami_result", "wait": True}
+    found = ""
+    if device:
+        owner = owner_of(device)
+        for v in names.values():
+            if v["owner"] == owner:
+                found = v["name"]
+                break
+    return {"t": "whoami_result", "name": found}
+
+
+def api_register(msg):
+    """reserve a name for this phone (used by WebSocket and HTTP)"""
+    device = clean_key(msg.get("device"), "")
+    migrate_device(device, clean_key(msg.get("legacy"), ""))
+    ok, reason, name = claim_name(msg.get("name"), device)
+    return {"t": "register_result", "ok": ok, "reason": reason, "name": name}
+
+
 def handle_message(client, text):
     global next_id
     try:
@@ -304,26 +328,12 @@ def handle_message(client, text):
     t = msg.get("t")
 
     if t == "whoami" and client.id == 0:
-        device = clean_key(msg.get("device"), "")
-        migrate_device(device, clean_key(msg.get("legacy"), ""))
-        if github_enabled() and not names_loaded:
-            client.send({"t": "whoami_result", "wait": True})
-        else:
-            found = ""
-            if device:
-                owner = owner_of(device)
-                for v in names.values():
-                    if v["owner"] == owner:
-                        found = v["name"]
-                        break
-            client.send({"t": "whoami_result", "name": found})
+        client.send(api_whoami(msg))
         client.close()
         return
 
     if t == "register" and client.id == 0:
-        migrate_device(clean_key(msg.get("device"), ""), clean_key(msg.get("legacy"), ""))
-        ok, reason, name = claim_name(msg.get("name"), clean_key(msg.get("device"), ""))
-        client.send({"t": "register_result", "ok": ok, "reason": reason, "name": name})
+        client.send(api_register(msg))
         client.close()
         return
 
@@ -453,6 +463,42 @@ async def http_reply(writer, method, path):
     await writer.drain()
 
 
+async def http_json(writer, code, obj):
+    body = json.dumps(obj).encode()
+    reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 413: "Payload Too Large"}.get(code, "OK")
+    head = (f"HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+    writer.write(head + body)
+    await writer.drain()
+
+
+async def http_post(reader, writer, path, headers):
+    """POST /register and POST /whoami: same as the WebSocket messages, for networks that block WebSocket"""
+    try:
+        length = int(headers.get("content-length", "0") or 0)
+    except ValueError:
+        length = -1
+    if length < 0 or length > 4096:
+        await http_json(writer, 413, {"error": "too big"})
+        return
+    raw = await asyncio.wait_for(reader.readexactly(length), 10) if length else b""
+    try:
+        msg = json.loads(raw.decode("utf-8", errors="ignore"))
+    except (ValueError, RecursionError):
+        msg = None
+    if not isinstance(msg, dict):
+        await http_json(writer, 400, {"error": "bad json"})
+        return
+    route = path.split("?")[0]
+    if route == "/register":
+        await http_json(writer, 200, api_register(msg))
+    elif route == "/whoami":
+        await http_json(writer, 200, api_whoami(msg))
+    else:
+        await http_json(writer, 404, {"error": "not found"})
+
+
 async def handle(reader, writer):
     global connections
     if connections >= MAX_CONNECTIONS:
@@ -472,6 +518,8 @@ async def handle(reader, writer):
                 headers[k.strip().lower()] = v.strip()
         if headers.get("upgrade", "").lower() == "websocket" and "sec-websocket-key" in headers:
             await ws_session(reader, writer, headers["sec-websocket-key"])
+        elif method == "POST":
+            await http_post(reader, writer, path, headers)
         else:
             await http_reply(writer, method, path)
     except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError, TimeoutError, OSError):
