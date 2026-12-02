@@ -17,6 +17,7 @@ import math
 import os
 import re
 import struct
+import time
 import urllib.error
 import urllib.request
 
@@ -195,6 +196,7 @@ class Client:
         self.device = ""
         self.state = None
         self.closed = False
+        self.last_shot = 0.0
 
     def send_text(self, text):
         if self.closed or self.writer.is_closing():
@@ -385,6 +387,20 @@ def handle_message(client, text):
 
     if t == "save":
         store_save(client, msg.get("data"))
+        return
+
+    if t == "shot":
+        # a player fired: the others hear it and see the bullet line (no damage here)
+        now = time.monotonic()
+        if now - client.last_shot < 0.03:
+            return
+        pos = num_list(msg.get("p"), 3)
+        direction = num_list(msg.get("d"), 3)
+        if pos is None or direction is None:
+            return
+        client.last_shot = now
+        item = clean_key(msg.get("i"), "")[:40]
+        broadcast({"t": "shot", "id": client.id, "i": item, "p": pos, "d": direction}, client.map, client.id)
         return
 
     if t == "state":
