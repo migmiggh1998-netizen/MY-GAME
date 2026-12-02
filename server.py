@@ -197,6 +197,7 @@ class Client:
         self.state = None
         self.closed = False
         self.last_shot = 0.0
+        self.last_hit = 0.0
 
     def send_text(self, text):
         if self.closed or self.writer.is_closing():
@@ -403,6 +404,28 @@ def handle_message(client, text):
         broadcast({"t": "shot", "id": client.id, "i": item, "p": pos, "d": direction}, client.map, client.id)
         return
 
+    if t == "hit":
+        # a player says he hit another player: only the hit player gets the message
+        now = time.monotonic()
+        if now - client.last_hit < 0.02:
+            return
+        to = msg.get("to")
+        amount = msg.get("d")
+        if isinstance(to, bool) or not isinstance(to, int):
+            return
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount):
+            return
+        target = players.get(to)
+        if target is None or target is client or target.map != client.map:
+            return
+        amount = max(0.0, min(float(amount), 1000.0))
+        if amount <= 0.0:
+            return
+        client.last_hit = now
+        zone = clean_key(msg.get("z"), "body")[:12]
+        target.send({"t": "hit", "from": client.id, "d": round(amount, 1), "z": zone})
+        return
+
     if t == "state":
         pos = num_list(msg.get("p"), 3)
         rot = num_list(msg.get("r"), 2)
@@ -563,4 +586,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-  
